@@ -62,6 +62,30 @@ if ($action === 'create_order') {
     $comment = mb_substr(trim((string)($input['comment'] ?? '')), 0, 500);
     $payment = mb_substr(trim((string)($input['payment'] ?? '')), 0, 80);
     $address = mb_substr(trim((string)($input['address'] ?? '')), 0, 300);
+    // Служба доставки и пункт выдачи (если службы подключены)
+    $delivery_info = [];
+    $carrier = (string)($input['carrier'] ?? '');
+    if ($mode === 'buy' && enabled_carriers()) {
+        if (!carrier_enabled($carrier)) respond(['ok' => false, 'error' => 'Выберите службу доставки.'], 400);
+        $city = mb_substr(trim((string)($input['city'] ?? '')), 0, 80);
+        $delivery_info = ['carrier' => $carrier, 'city' => $city];
+        if ($carrier === 'pochta') {
+            $index = preg_replace('/\D/', '', (string)($input['index'] ?? ''));
+            if (strlen($index) !== 6) respond(['ok' => false, 'error' => 'Укажите почтовый индекс (6 цифр).'], 400);
+            $delivery_info += ['type' => 'post', 'index' => $index, 'address' => mb_substr(trim((string)($input['street'] ?? '')), 0, 200)];
+            if ($delivery_info['address'] === '') respond(['ok' => false, 'error' => 'Укажите улицу, дом и квартиру.'], 400);
+            $address = $index . ', ' . $city . ', ' . $delivery_info['address'];
+        } else {
+            $pid = mb_substr(trim((string)($input['point_id'] ?? '')), 0, 80);
+            if ($pid === '') respond(['ok' => false, 'error' => 'Выберите пункт выдачи.'], 400);
+            $delivery_info += ['type' => 'pvz', 'point_id' => $pid, 'point_name' => mb_substr((string)($input['point_name'] ?? ''), 0, 120),
+                'point_type' => mb_substr((string)($input['point_type'] ?? ''), 0, 30), 'address' => mb_substr((string)($input['point_address'] ?? ''), 0, 250)];
+            $address = $city . ', ' . $delivery_info['point_name'] . ': ' . $delivery_info['address'];
+        }
+        $delivery = CARRIERS[$carrier];
+    }
+    $pay_now = !empty($input['pay_now']) && $mode === 'buy' && tbank_enabled();
+    if ($pay_now) $payment = 'Онлайн (Т-Банк)';
     $items = is_array($input['items'] ?? null) ? $input['items'] : [];
     if (!$items) {
         respond(['ok' => false, 'error' => 'Корзина пуста.'], 400);
@@ -146,6 +170,7 @@ if ($action === 'create_order') {
         'gift_name'       => implode(', ', $gift_names),
         'comment'         => $comment,
     ];
+    if ($delivery_info) $order['delivery_info'] = $delivery_info;
     array_unshift($orders, $order);
     save_orders($orders);
     if ($promo_code !== '') {
@@ -158,12 +183,21 @@ if ($action === 'create_order') {
     }
     send_lead_notifications($order, $config);
 
+    $pay_url = '';
+    $pay_error = '';
+    if ($pay_now) {
+        $p = tbank_create_payment($order['id']);
+        if ($p['ok']) $pay_url = $p['url']; else $pay_error = $p['error'];
+    }
     respond([
         'ok'      => true,
-        'order'   => public_order($order),
+        'order'   => public_order(order_find($order['id']) ?? $order),
+        'pay_url' => $pay_url,
         'message' => $mode === 'book'
             ? "Бронь {$order['id']} оформлена. Менеджер свяжется с вами для подтверждения."
-            : "Заказ {$order['id']} принят. Менеджер подтвердит его и пришлёт ссылку на оплату.",
+            : ($pay_now
+                ? ($pay_url ? "Заказ {$order['id']} принят. Переходим к оплате…" : "Заказ {$order['id']} принят, но ссылку на оплату создать не удалось. Менеджер пришлёт её сам.")
+                : "Заказ {$order['id']} принят. Менеджер подтвердит его и пришлёт ссылку на оплату."),
     ]);
 }
 
@@ -200,6 +234,7 @@ if ($action === 'my_orders') {
     if (strlen($phone) < 10 || !$ids) {
         respond(['ok' => true, 'orders' => []]);
     }
+    shipments_auto_refresh(3, $ids);
     $found = [];
     foreach (get_orders() as $o) {
         if (in_array($o['id'] ?? '', $ids, true) && normalize_phone($o['customer']['phone'] ?? '') === $phone) {
@@ -207,6 +242,37 @@ if ($action === 'my_orders') {
         }
     }
     respond(['ok' => true, 'orders' => $found]);
+}
+
+if ($action === 'delivery_points') {
+    $r = delivery_points((string)($input['carrier'] ?? ''), (string)($input['city'] ?? ''));
+    if (!$r['ok']) respond(['ok' => false, 'error' => $r['error']]);
+    respond(['ok' => true, 'points' => array_slice($r['points'] ?? [], 0, 3000), 'post' => !empty($r['post'])]);
+}
+
+/* Оплатить существующий заказ (кнопка «Оплатить» в «Мои заказы» или ссылка после возврата с оплаты) */
+if ($action === 'pay_order') {
+    $id = (string)($input['id'] ?? '');
+    $phone = normalize_phone((string)($input['phone'] ?? ''));
+    $o = order_find($id);
+    if (!$o || normalize_phone($o['customer']['phone'] ?? '') !== $phone) respond(['ok' => false, 'error' => 'Заказ не найден.'], 404);
+    if (!order_can_pay($o)) respond(['ok' => false, 'error' => 'Этот заказ сейчас нельзя оплатить онлайн.']);
+    $p = tbank_create_payment($id);
+    if (!$p['ok']) respond(['ok' => false, 'error' => 'Не удалось создать оплату: ' . $p['error']]);
+    respond(['ok' => true, 'pay_url' => $p['url']]);
+}
+
+/* Проверить оплату после возврата с формы Т-Банка */
+if ($action === 'payment_status') {
+    $id = (string)($input['id'] ?? '');
+    $phone = normalize_phone((string)($input['phone'] ?? ''));
+    $o = order_find($id);
+    if (!$o || normalize_phone($o['customer']['phone'] ?? '') !== $phone) respond(['ok' => false, 'error' => 'Заказ не найден.'], 404);
+    if (!empty($o['payment_info']['payment_id']) && ($o['payment_info']['status'] ?? '') !== 'CONFIRMED') {
+        tbank_check($id);
+        $o = order_find($id);
+    }
+    respond(['ok' => true, 'order' => public_order($o)]);
 }
 
 if ($action === 'check_promo') {

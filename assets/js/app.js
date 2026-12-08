@@ -129,6 +129,8 @@
     usePoints: false,
     user: load('ps_user', null),
     lastOrder: null,
+    points: {},
+    pointQuery: '',
   };
 
   /* ---------- Карточки ---------- */
@@ -475,6 +477,37 @@
     }
   };
 
+  /* ---------- Доставка: службы и пункты выдачи ---------- */
+  const CARRIERS = CFG.carriers || {};
+  const CARRIER_KEYS = Object.keys(CARRIERS);
+  const CARRIER_SUB = { cdek: 'Пункты выдачи и постаматы СДЭК', pochta: 'До почтового отделения', yandex: 'Пункты выдачи и постаматы Яндекса', ozon: 'Пункты выдачи Ozon', fivepost: 'Постаматы и пункты в «Пятёрочке»' };
+  const useCarriers = () => CARRIER_KEYS.length > 0 && state.form.order_mode !== 'book';
+  const deliveryLine = (plain) => {
+    if (!useCarriers()) return plain ? '' : `${f('delivery')} · ${f('city')}, ${f('address')}`;
+    const c = state.form.carrier;
+    const txt = c === 'pochta'
+      ? `${CARRIERS[c]} · ${state.form.index || ''}, ${state.form.city || ''}, ${state.form.street || ''}`
+      : `${CARRIERS[c]} · ${state.form.city || ''}, ${state.form.point_name || ''}: ${state.form.point_address || ''}`;
+    return plain ? txt : esc(txt);
+  };
+  const pointsCache = {};
+  const loadPoints = async () => {
+    const c = state.form.carrier;
+    const city = (state.form.city || '').trim();
+    if (!city || c === 'pochta') return;
+    const key = c + '|' + city.toLowerCase();
+    state.pointQuery = '';
+    if (pointsCache[key]) { state.points = pointsCache[key]; renderCart(); return; }
+    state.points = { loading: true };
+    renderCart();
+    const res = await post('delivery_points', { carrier: c, city });
+    if (state.form.carrier !== c || (state.form.city || '').trim() !== city) return;
+    state.points = res.ok ? { list: res.points || [] } : { error: res.error || 'Не удалось загрузить пункты' };
+    if (res.ok && !(res.points || []).length) state.points = { error: 'В этом городе нет пунктов ' + CARRIERS[c] + '. Выберите другую службу.' };
+    if (res.ok) pointsCache[key] = state.points;
+    renderCart();
+  };
+
   const STEPS = [['cart', 'Корзина'], ['contacts', 'Данные'], ['delivery', 'Доставка'], ['payment', 'Оплата']];
   const stepper = () => `<ol class="stepper">${STEPS.map(([k, t], i) => {
     const idx = STEPS.findIndex((s) => s[0] === state.step);
@@ -526,7 +559,7 @@
       const o = state.lastOrder;
       body.innerHTML = `<div class="drawer-empty done">${icon('check')}<h3>${o.type === 'booking' ? 'Бронь' : 'Заказ'} ${esc(o.id)} принят</h3>
         <p>${esc(o.message || '')}</p>
-        <ol class="next-steps"><li>Менеджер проверит наличие и подтвердит заказ</li><li>Пришлём ссылку на оплату (${esc(o.payment || 'СБП или карта')})</li><li>Отправим бесплатно, трек-номер — в «Мои заказы»</li></ol>
+        <ol class="next-steps"><li>Менеджер проверит наличие и подтвердит заказ</li><li>Пришлём ссылку на оплату${o.payment && !/ссылка|онлайн/i.test(o.payment) ? ' (' + esc(o.payment) + ')' : ' — картой или через СБП'}</li><li>Отправим бесплатно, трек-номер — в «Мои заказы»</li></ol>
         <button type="button" class="btn btn--line btn--sm" data-open="orders">Мои заказы</button></div>`;
       foot.innerHTML = '';
       return;
@@ -572,6 +605,43 @@
       return;
     }
 
+    if (state.step === 'delivery' && CARRIER_KEYS.length && state.form.order_mode !== 'book') {
+      if (!CARRIERS[state.form.carrier]) state.form.carrier = CARRIER_KEYS[0];
+      const c = state.form.carrier;
+      const pts = state.points;
+      const sel = state.form.point_id && state.form.point_carrier === c ? { name: state.form.point_name, address: state.form.point_address, hours: state.form.point_hours } : null;
+      let pointsHtml = '';
+      if (c === 'pochta') {
+        pointsHtml = `<div class="form-row"><div class="field" style="flex:0 0 140px"><label for="oIndex">Индекс</label><input class="input" id="oIndex" name="index" inputmode="numeric" maxlength="6" autocomplete="postal-code" value="${f('index')}" required></div>
+          <div class="field" style="flex:1"><label for="oStreet">Улица, дом, квартира</label><input class="input" id="oStreet" name="street" autocomplete="address-line1" value="${f('street')}" required></div></div>
+          <small class="hint">Посылка придёт в почтовое отделение по вашему индексу.</small>`;
+      } else if (sel) {
+        pointsHtml = `<div class="point-picked">${icon('check')}<div><b>${esc(sel.name)}</b><span>${esc(sel.address)}</span>${sel.hours ? `<small>${esc(sel.hours)}</small>` : ''}</div><button type="button" class="u-link" data-point-change="1">Изменить</button></div>`;
+      } else if (pts.loading) {
+        pointsHtml = '<p class="muted">Загружаем пункты выдачи…</p>';
+      } else if (pts.error) {
+        pointsHtml = `<p class="muted">${esc(pts.error)}</p>`;
+      } else if (pts.list) {
+        const q = (state.pointQuery || '').toLowerCase().split(/\s+/).filter(Boolean);
+        const list = pts.list.filter((p) => q.every((w) => (p.address + ' ' + p.name).toLowerCase().includes(w)));
+        pointsHtml = `<div class="field"><label for="pointSearch">Пункт выдачи <span class="muted">· ${pts.list.length} в городе</span></label><input class="input" id="pointSearch" placeholder="Улица или метро" value="${esc(state.pointQuery || '')}" autocomplete="off"></div>
+          <div class="point-list">${list.slice(0, 60).map((p) => `<button type="button" class="point" data-point="${esc(p.id)}"><b>${esc(p.address)}</b><span>${esc(p.name)}${p.hours ? ' · ' + esc(p.hours) : ''}</span></button>`).join('') || '<p class="muted">Ничего не найдено</p>'}${list.length > 60 ? `<p class="muted">Показаны 60 из ${list.length} — уточните улицу</p>` : ''}</div>`;
+      } else {
+        pointsHtml = '<p class="muted">Укажите город — покажем пункты выдачи.</p>';
+      }
+      body.innerHTML = stepper() + `
+        <form class="form checkout" id="stepForm" data-next="payment" novalidate>
+          <div class="free-ship">${icon('fast')} Доставка бесплатная — по всей России</div>
+          <div class="opt-list opt-list--carriers">${CARRIER_KEYS.map((k) => radio('carrier', k, CARRIERS[k], CARRIER_SUB[k] || '')).join('')}</div>
+          <div class="field"><label for="oCity">Город</label><div class="promo-field"><input class="input" id="oCity" name="city" autocomplete="address-level2" value="${f('city')}" required><button type="button" class="btn btn--line btn--sm" data-find-points="1">${c === 'pochta' ? 'OK' : 'Найти пункты'}</button></div></div>
+          ${pointsHtml}
+          <div class="field"><label for="oComment">Комментарий</label><input class="input" id="oComment" name="comment" value="${f('comment')}" placeholder="Необязательно"></div>
+        </form>`;
+      foot.innerHTML = `<div class="foot-sum"><span>Итого</span><b>${money(t.total)}</b></div><div class="foot-nav"><button type="button" class="btn btn--ghost" data-step="contacts">${icon('left')} Назад</button><button type="submit" form="stepForm" class="btn btn--primary">Далее: оплата ${icon('arrow')}</button></div>`;
+      if (c !== 'pochta' && !sel && state.form.city && !pts.list && !pts.loading && !pts.error) loadPoints();
+      return;
+    }
+
     if (state.step === 'delivery') {
       if (!state.form.delivery) state.form.delivery = 'СДЭК';
       body.innerHTML = stepper() + `
@@ -591,14 +661,19 @@
     }
 
     if (state.step === 'payment') {
-      if (!state.form.payment) state.form.payment = 'СБП';
+      const online = CFG.payOnline && state.form.order_mode !== 'book';
+      if (online && !['now', 'later'].includes(state.form.pay_mode)) state.form.pay_mode = 'now';
+      if (!online && !state.form.payment) state.form.payment = 'СБП';
       body.innerHTML = stepper() + `
         <form class="form checkout" id="orderForm" novalidate>
-          <div class="opt-list">
+          ${online ? `<div class="opt-list">
+            ${radio('pay_mode', 'now', 'Оплатить сейчас онлайн', 'Картой или через СБП на защищённой странице Т-Банка')}
+            ${radio('pay_mode', 'later', 'Оплатить после подтверждения', 'Менеджер проверит наличие и пришлёт ссылку на оплату')}
+          </div>` : `<div class="opt-list">
             ${radio('payment', 'СБП', 'СБП', 'Через приложение банка по QR-коду или ссылке')}
             ${radio('payment', 'Банковская карта', 'Банковская карта', 'Онлайн, чек придёт на почту')}
           </div>
-          <p class="hint">После оформления менеджер подтвердит заказ и пришлёт ссылку на оплату.</p>
+          <p class="hint">После оформления менеджер подтвердит заказ и пришлёт ссылку на оплату.</p>`}
           <div class="field"><label for="oPromo">Промокод</label>
             <div class="promo-field"><input class="input" id="oPromo" name="promo" value="${esc(t.promo ? t.promo.code : (state.form.promo || ''))}" placeholder="Введите промокод" autocomplete="off"><button class="btn btn--line btn--sm" type="button" data-apply-promo="1">${t.promo ? 'Изменить' : 'Применить'}</button></div>
             ${t.promo ? `<small class="ok-text">${icon('check')} ${esc(t.promo.title || 'Промокод применён')}${t.promoNote ? ' · ' + esc(t.promoNote) : ''} <button type="button" class="u-link" data-drop-promo="1">убрать</button></small>` : ''}
@@ -607,11 +682,11 @@
           ${t.user && t.maxPoints ? `<label class="points-line"><input type="checkbox" name="use_points" ${state.usePoints ? 'checked' : ''}> Списать ${t.maxPoints} баллов (до ${LOYALTY_MAX}% заказа)</label>` : `<p class="muted">Бонусы копятся в личном кабинете: ${LOYALTY_PCT}% от чека.</p>`}
           <div class="review-box">
             <div><span>Получатель</span><b>${f('name')}, ${f('phone')}</b></div>
-            <div><span>Доставка</span><b>${f('delivery')} · ${f('city')}, ${f('address')}</b></div>
+            <div><span>Доставка</span><b>${deliveryLine()}</b></div>
           </div>
           <label class="consent"><input type="checkbox" name="consent" required><span>Согласен с <a href="${BASE}/oferta/" target="_blank">офертой</a> и на <a href="${BASE}/soglasie/" target="_blank">обработку персональных данных</a></span></label>
         </form>`;
-      foot.innerHTML = totalsHtml(t) + `<div class="foot-nav"><button type="button" class="btn btn--ghost" data-step="delivery">${icon('left')} Назад</button><button type="submit" form="orderForm" class="btn btn--primary">${state.form.order_mode === 'book' ? 'Забронировать' : 'Подтвердить заказ'}</button></div>`;
+      foot.innerHTML = totalsHtml(t) + `<div class="foot-nav"><button type="button" class="btn btn--ghost" data-step="delivery">${icon('left')} Назад</button><button type="submit" form="orderForm" class="btn btn--primary">${state.form.order_mode === 'book' ? 'Забронировать' : online && state.form.pay_mode === 'now' ? 'Перейти к оплате' : 'Подтвердить заказ'}</button></div>`;
       return;
     }
 
@@ -652,7 +727,12 @@
     }
     if (form.dataset.next === 'payment') {
       if (!state.form.city) return toast('Укажите город');
-      if (!state.form.address) return toast('Укажите адрес или пункт выдачи');
+      if (useCarriers()) {
+        if (state.form.carrier === 'pochta') {
+          if (!/^\d{6}$/.test(state.form.index || '')) return toast('Укажите индекс — 6 цифр');
+          if (!state.form.street) return toast('Укажите улицу, дом и квартиру');
+        } else if (!state.form.point_id || state.form.point_carrier !== state.form.carrier) return toast('Выберите пункт выдачи');
+      } else if (!state.form.address) return toast('Укажите адрес или пункт выдачи');
     }
     save('ps_checkout', state.form);
     state.editEmail = false;
@@ -684,6 +764,10 @@
     btn.disabled = true;
     const payload = { ...state.form, consent: true, items: state.cart, promo_code: t.promoSum ? t.promo.code : '', points_spend: t.points, gift_ids: t.gifts.map((g) => g.id) };
     payload.address = [state.form.city, state.form.address].filter(Boolean).join(', ');
+    if (useCarriers()) { payload.delivery = CARRIERS[state.form.carrier]; payload.address = deliveryLine(true); }
+    payload.pay_now = CFG.payOnline && state.form.order_mode !== 'book' && state.form.pay_mode === 'now';
+    if (payload.pay_now) payload.payment = 'Онлайн (Т-Банк)';
+    else if (CFG.payOnline && state.form.order_mode !== 'book') payload.payment = 'Ссылка после подтверждения';
     const res = await post('create_order', payload);
     btn.disabled = false;
     if (!res.ok) return toast(res.error || 'Не удалось отправить заказ');
@@ -696,13 +780,14 @@
       saveUser(user);
     }
     state.cart = []; state.giftIds = []; state.promo = null; state.usePoints = false; state.step = 'cart';
-    state.form = { name: state.form.name, phone: state.form.phone, email: state.form.email, city: state.form.city, address: state.form.address };
+    state.form = { name: state.form.name, phone: state.form.phone, email: state.form.email, city: state.form.city, address: state.form.address, carrier: state.form.carrier, index: state.form.index, street: state.form.street, pay_mode: state.form.pay_mode };
     state.lastOrder = { ...res.order, message: res.message };
     save('ps_cart', state.cart); save('ps_gifts', []); save('ps_promo2', null); save('ps_checkout', state.form);
     note(`${res.order.type === 'booking' ? 'Бронь' : 'Заказ'} ${res.order.id} принят`, res.message);
     goal(res.order.type === 'booking' ? 'booking_submit' : 'order_submit', { order_id: res.order.id, total: res.order.total });
     counters();
     renderCart();
+    if (res.pay_url) { btn.disabled = true; location.href = res.pay_url; }
   };
 
   /* ---------- Заказы ---------- */
@@ -719,7 +804,10 @@
           <span class="status ${isDone(o) ? 'status--done' : ''}">${STATUS[o.status] || o.status}</span>
         </div>
         ${o.items && o.items.length ? `<div class="order__items">${o.items.map((i) => `${esc(i.name)}, ${esc(i.volume)} мл × ${i.qty}`).join('<br>')}</div>` : `<div class="order__items">${esc(o.comment)}</div>`}
-        ${o.track ? `<div class="order__items">Трек-номер: <b>${esc(o.track)}</b></div>` : ''}
+        ${o.delivery_info && o.delivery_info.point ? `<div class="order__items">${esc(o.delivery || '')}: ${esc(o.delivery_info.point)}</div>` : ''}
+        ${o.track ? `<div class="order__items">Трек-номер: ${o.delivery_info && o.delivery_info.track_url ? `<a href="${esc(o.delivery_info.track_url)}" target="_blank" rel="noopener"><b>${esc(o.track)}</b></a>` : `<b>${esc(o.track)}</b>`}${o.delivery_info && o.delivery_info.ship_text ? ' · ' + esc(o.delivery_info.ship_text) : ''}</div>` : ''}
+        ${o.pay_status === 'CONFIRMED' ? `<div class="order__items ok-text">${icon('check')} Оплачено онлайн</div>` : ''}
+        ${o.can_pay ? `<button type="button" class="btn btn--primary btn--sm" data-pay-order="${esc(o.id)}" style="margin-top:10px">Оплатить ${money(o.total)}</button>` : ''}
         ${o.total ? `<div class="order__sum">${money(o.total)}${o.gift_2ml ? ' · ' + ((o.gift_count || 1) > 1 ? (o.gift_count + ' пробника 2 мл') : 'пробник 2 мл') + ' в подарок' + ((o.gift_names || []).length ? ': ' + (o.gift_names || []).map(esc).join(', ') : (o.gift_name ? ': ' + esc(o.gift_name) : '')) : ''}</div>` : ''}
       </div>`).join('');
     $('#ordersList').innerHTML = (items || emptyBlock('box', state.ordersTab === 'active' ? 'Активных заказов нет' : 'Завершённых заказов нет', 'Здесь появятся заказы, оформленные на этом устройстве.')) + `
@@ -950,6 +1038,25 @@
       renderCart(); return;
     }
     if (d.applyPromo !== undefined) { applyPromo(); return; }
+    if (d.findPoints !== undefined) {
+      const form = $('#stepForm');
+      if (form) new FormData(form).forEach((v, k) => { state.form[k] = String(v).trim(); });
+      save('ps_checkout', state.form); state.points = {}; loadPoints(); if (state.form.carrier === 'pochta') renderCart(); return;
+    }
+    if (d.point) {
+      const p = (state.points.list || []).find((x) => x.id === d.point);
+      if (!p) return;
+      const form = $('#stepForm');
+      if (form) new FormData(form).forEach((v, k) => { state.form[k] = String(v).trim(); });
+      Object.assign(state.form, { point_id: p.id, point_name: p.name, point_address: p.address, point_hours: p.hours, point_type: p.type, point_carrier: state.form.carrier });
+      save('ps_checkout', state.form); renderCart(); return;
+    }
+    if (d.pointChange !== undefined) { state.form.point_id = ''; save('ps_checkout', state.form); state.points = {}; renderCart(); return; }
+    if (d.payOrder) {
+      t.disabled = true;
+      post('pay_order', { id: d.payOrder, phone: state.phone }).then((res) => { t.disabled = false; if (res.ok && res.pay_url) location.href = res.pay_url; else toast(res.error || 'Не удалось перейти к оплате'); });
+      return;
+    }
     if (d.editEmail) {
       const form = $('#stepForm');
       if (form) new FormData(form).forEach((v, k) => { state.form[k] = String(v).trim(); });
@@ -1013,6 +1120,16 @@
   }
 
   document.addEventListener('input', (e) => {
+    if (e.target.id === 'pointSearch') {
+      state.pointQuery = e.target.value;
+      const pos = e.target.selectionStart;
+      const form = $('#stepForm');
+      if (form) new FormData(form).forEach((v, k) => { if (k !== 'point_q') state.form[k] = String(v).trim(); });
+      renderCart();
+      const el = $('#pointSearch');
+      if (el) { el.focus(); el.setSelectionRange(pos, pos); }
+      return;
+    }
     if (e.target.id !== 'giftSearch') return;
     state.giftQuery = e.target.value;
     const pos = e.target.selectionStart;
@@ -1022,7 +1139,13 @@
   });
   document.addEventListener('change', (e) => {
     const fm = e.target.form;
-    if (fm && (fm.id === 'stepForm' || fm.id === 'orderForm') && e.target.type === 'radio') { state.form[e.target.name] = e.target.value; save('ps_checkout', state.form); }
+    if (fm && (fm.id === 'stepForm' || fm.id === 'orderForm') && e.target.type === 'radio') {
+      new FormData(fm).forEach((v, k) => { if (k !== 'pointSearch') state.form[k] = String(v).trim(); });
+      state.form[e.target.name] = e.target.value; save('ps_checkout', state.form);
+      if (e.target.name === 'carrier') { state.points = {}; renderCart(); }
+      if (e.target.name === 'pay_mode') renderCart();
+    }
+    if (fm && fm.id === 'stepForm' && e.target.id === 'oCity' && useCarriers()) { state.form.city = e.target.value.trim(); save('ps_checkout', state.form); if (state.form.carrier !== 'pochta') { state.form.point_id = ''; state.points = {}; loadPoints(); } }
     if (fm && fm.id === 'orderForm' && e.target.name === 'use_points') { state.usePoints = e.target.checked; renderCart(); }
   });
 
@@ -1146,6 +1269,25 @@
   if (params.get('gender')) state.gender = params.get('gender');
   if (params.get('brand')) state.brand = params.get('brand');
   if (params.get('q')) state.q = params.get('q');
+
+  if (params.get('payment') && params.get('order')) {
+    const oid = params.get('order');
+    history.replaceState(null, '', location.pathname);
+    post('payment_status', { id: oid, phone: state.phone }).then((res) => {
+      const paid = res.ok && res.order && res.order.pay_status === 'CONFIRMED';
+      if (res.ok) {
+        const i = state.orders.findIndex((x) => x.id === oid);
+        if (i >= 0) state.orders[i] = res.order; else state.orders.unshift(res.order);
+        save('ps_orders', state.orders);
+      }
+      if (paid) { note(`Заказ ${oid} оплачен`, 'Спасибо! Оплата прошла, менеджер начнёт собирать заказ.'); goal('order_paid', { order_id: oid }); }
+      else if (params.get('payment') === 'success') note(`Заказ ${oid}`, 'Ждём подтверждения оплаты от банка — статус обновится в «Мои заказы».');
+      else note(`Заказ ${oid} не оплачен`, 'Оплата не прошла. Попробуйте ещё раз в «Мои заказы» — кнопка «Оплатить».');
+      toast(paid ? 'Оплата прошла — спасибо!' : params.get('payment') === 'success' ? 'Проверяем оплату…' : 'Оплата не прошла');
+      counters();
+      open('orders');
+    });
+  }
 
   syncFilters();
   renderCatalog();

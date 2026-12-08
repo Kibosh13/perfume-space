@@ -148,3 +148,15 @@ a.kpi:hover { border-color: var(--blue-soft); }
 }
 .tab-chip { display: inline-flex; align-items: center; height: 34px; padding: 0 14px; border: 1px solid var(--line-2); border-radius: 17px; font-size: 13px; color: var(--text-2); }
 .tab-chip.active, .tab-chip:hover { background: var(--text); color: var(--ink); border-color: var(--text); }
+
+/* Оплата и доставка */
+.btn-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+.btn-row form { margin: 0; }
+.three-col-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+.point-finder { margin-top: 8px; }
+.pf-list { display: flex; flex-direction: column; gap: 4px; max-height: 280px; overflow-y: auto; margin-top: 8px; }
+.pf-item { display: flex; flex-direction: column; gap: 2px; text-align: left; padding: 8px 12px; border: 1px solid var(--line-2, #2a3350); border-radius: 4px; background: transparent; color: inherit; cursor: pointer; }
+.pf-item:hover { border-color: #3d64ff; }
+.pf-item span { font-size: 12px; opacity: .7; }
+.ok-line { color: #4ade80; font-size: 14px; }
+@media (max-width: 720px) { .three-col-grid { grid-template-columns: 1fr; } }

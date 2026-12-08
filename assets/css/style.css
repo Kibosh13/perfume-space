@@ -1054,3 +1054,18 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .prose .article-products a { color: inherit; text-decoration: none; }
 .prose .article-products .card__brand { color: var(--blue-soft); }
 .prose .article-products ul, .prose .article-products li { list-style: none; padding: 0; margin: 0; }
+
+/* Доставка: пункты выдачи */
+.point-list { display: flex; flex-direction: column; gap: 6px; max-height: 320px; overflow-y: auto; margin: 4px 0 16px; padding-right: 4px; }
+.point { display: flex; flex-direction: column; gap: 3px; text-align: left; padding: 11px 14px; border: 1px solid var(--line-2); border-radius: var(--r); background: var(--ink-3); color: var(--text); transition: border-color .2s, background .2s; }
+.point:hover { border-color: var(--blue); background: var(--ink-4); }
+.point b { font-weight: 600; font-size: 14px; }
+.point span { font-size: 12px; color: var(--mute); }
+.point-picked { display: flex; align-items: flex-start; gap: 12px; padding: 14px; border: 1px solid var(--blue); border-radius: var(--r); background: rgba(61, 100, 255, .08); margin: 4px 0 16px; }
+.point-picked > .icon { color: var(--ok); flex: 0 0 auto; margin-top: 2px; }
+.point-picked div { flex: 1; display: flex; flex-direction: column; gap: 3px; }
+.point-picked b { font-weight: 600; }
+.point-picked span { font-size: 14px; color: var(--text-2); }
+.point-picked small { font-size: 12px; color: var(--mute); }
+.opt-list--carriers { display: grid; grid-template-columns: 1fr 1fr; }
+@media (max-width: 520px) { .opt-list--carriers { grid-template-columns: 1fr; } }

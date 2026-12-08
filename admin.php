@@ -61,12 +61,43 @@ if ($is_auth && isset($_GET['report'])) {
     }
 }
 
+// Оплата и доставка: ярлык PDF, поиск пунктов, загрузка пунктов 5Post (GET)
+if ($is_auth && isset($_GET['label'])) {
+    $r = shipment_label((string)$_GET['label']);
+    while (ob_get_level()) ob_end_clean();
+    if ($r['ok']) {
+        header('Content-Type: application/pdf');
+        header('Content-Disposition: inline; filename="label-' . preg_replace('/[^A-Za-z0-9-]/', '', (string)$_GET['label']) . '.pdf"');
+        echo $r['pdf'];
+    } else {
+        header('Content-Type: text/html; charset=UTF-8');
+        echo '<p style="font:16px sans-serif;padding:24px">Не удалось получить ярлык: ' . h($r['error']) . '</p><p style="font:16px sans-serif;padding:0 24px"><a href="javascript:history.back()">← Назад</a></p>';
+    }
+    exit;
+}
+if ($is_auth && isset($_GET['ajax'])) {
+    while (ob_get_level()) ob_end_clean();
+    header('Content-Type: application/json; charset=UTF-8');
+    $a = (string)$_GET['ajax'];
+    if ($a === 'points') {
+        $c = (string)($_GET['carrier'] ?? '');
+        $r = $c === 'ozon_from' ? ozon_from_places() : delivery_points($c, (string)($_GET['city'] ?? ''), !empty($_GET['dropoff']));
+    } elseif ($a === 'fivepost_sync' && hash_equals($_SESSION['ps_csrf'], (string)($_GET['t'] ?? ''))) {
+        $r = fivepost_sync_step(20);
+    } else {
+        $r = ['ok' => false, 'error' => 'Неизвестный запрос'];
+    }
+    echo json_encode($r, JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
 // Действия (POST)
 if ($is_auth && $_SERVER['REQUEST_METHOD'] === 'POST') {
     $act = $_POST['admin_action'] ?? '';
     require __DIR__ . '/includes/admin-actions.php';
     require __DIR__ . '/includes/admin/actions-core.php';
     require __DIR__ . '/includes/admin/actions-crm.php';
+    require __DIR__ . '/includes/admin/actions-integ.php';
     // Возвращаемся на ту же страницу (обычный GET), чтобы обновление страницы не отправляло форму повторно
     if ($flash !== '') {
         $_SESSION['ps_flash'] = $flash;
@@ -90,7 +121,7 @@ $menu = [
     'Продажи' => [['orders', 'Заказы', '', $new_orders], ['orders&type=request', 'Заявки', '', $new_requests], ['customers', 'Клиенты', '', 0], ['promos', 'Промокоды', '', 0]],
     'Каталог' => [['products', 'Ароматы', '', 0], ['brands', 'Бренды', '', 0], ['collections', 'Подборки и SEO-страницы', '', 0], ['reviews', 'Отзывы', '', $pending_reviews]],
     'Контент' => [['articles', 'Библиотека парфюмера', '', 0], ['pages', 'Страницы и документы', '', 0]],
-    'Настройки' => [['settings&sub=home', 'Главная и тексты', '', 0], ['settings&sub=promo', 'Акции и бонусы', '', 0], ['settings&sub=seo', 'SEO', '', 0], ['settings&sub=contacts', 'Контакты и реквизиты', '', 0], ['settings&sub=access', 'Уведомления и доступ', '', 0], ['settings&sub=closed', 'Закрыть сайт', '', 0]],
+    'Настройки' => [['settings&sub=home', 'Главная и тексты', '', 0], ['settings&sub=promo', 'Акции и бонусы', '', 0], ['settings&sub=seo', 'SEO', '', 0], ['settings&sub=contacts', 'Контакты и реквизиты', '', 0], ['settings&sub=shipping', 'Оплата и доставка', '', 0], ['settings&sub=access', 'Уведомления и доступ', '', 0], ['settings&sub=closed', 'Закрыть сайт', '', 0]],
 ];
 $is_active = function (string $key) use ($tab) {
     parse_str('tab=' . $key, $q);
@@ -180,6 +211,57 @@ $display_products = array_slice($filtered_products, ($p_page - 1) * $per_page, $
       ?>
     </div>
   </div>
+<?php endif; ?>
+<?php if ($is_auth): ?>
+<script>
+// Поиск пунктов выдачи / приёма: data-find-points="служба|поле города|поле кода|поле адреса|1 (пункты приёма)"
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-find-points]');
+  if (!b) return;
+  const [carrierRef, cityId, targetId, addrId, dropoff] = b.dataset.findPoints.split('|');
+  const sel = document.getElementById(carrierRef);
+  const carrier = sel ? sel.value : carrierRef;
+  const city = (document.getElementById(cityId) || {}).value || '';
+  const box = b.closest('.form-group').querySelector('.point-finder');
+  if (!carrier) { box.innerHTML = '<p class="muted">Выберите службу</p>'; return; }
+  if (!city && carrier !== 'ozon_from') { box.innerHTML = '<p class="muted">Укажите город</p>'; return; }
+  box.innerHTML = '<p class="muted">Ищем…</p>';
+  const r = await fetch('/admin.php?' + new URLSearchParams({ ajax: 'points', carrier, city, dropoff: dropoff || '' })).then((x) => x.json()).catch(() => ({ ok: false, error: 'Нет связи' }));
+  if (!r.ok) { box.innerHTML = '<p class="muted">' + (r.error || 'Ошибка') + '</p>'; return; }
+  if (r.post) { box.innerHTML = '<p class="muted">Для Почты укажите индекс и адрес — пункт выбирать не нужно.</p>'; return; }
+  const esc = (s) => String(s || '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  const draw = (q) => {
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+    const list = r.points.filter((p) => words.every((w) => (p.address + ' ' + p.name + ' ' + p.id).toLowerCase().includes(w)));
+    box.querySelector('.pf-list').innerHTML = list.slice(0, 80).map((p, i) => `<button type="button" class="pf-item" data-i="${r.points.indexOf(p)}"><b>${esc(p.address || p.name)}</b><span>${esc(p.name)} · ${esc(p.id)}${p.hours ? ' · ' + esc(p.hours) : ''}</span></button>`).join('') || '<p class="muted">Ничего не найдено</p>';
+  };
+  box.innerHTML = `<input class="form-control pf-q" placeholder="Фильтр: улица, метро (найдено ${r.points.length})"><div class="pf-list"></div>`;
+  draw('');
+  box.querySelector('.pf-q').addEventListener('input', (ev) => draw(ev.target.value));
+  box.querySelector('.pf-list').addEventListener('click', (ev) => {
+    const it = ev.target.closest('.pf-item'); if (!it) return;
+    const p = r.points[Number(it.dataset.i)];
+    document.getElementById(targetId).value = p.id;
+    const form = b.closest('form');
+    if (addrId && document.getElementById(addrId)) document.getElementById(addrId).value = p.address;
+    if (form.elements.point_name) form.elements.point_name.value = p.name;
+    if (form.elements.point_type) form.elements.point_type.value = p.type || '';
+    box.innerHTML = '<p class="ok-line">Выбран: ' + esc(p.name) + ', ' + esc(p.address) + ' — не забудьте сохранить</p>';
+  });
+});
+// Загрузка всех пунктов 5Post частями
+document.getElementById('fpSync')?.addEventListener('click', async (e) => {
+  const b = e.target, msg = document.getElementById('fpSyncMsg');
+  b.disabled = true;
+  for (let i = 0; i < 40; i++) {
+    const r = await fetch('/admin.php?ajax=fivepost_sync&t=' + encodeURIComponent(b.dataset.t)).then((x) => x.json()).catch(() => ({ ok: false, error: 'Нет связи' }));
+    if (!r.ok) { msg.textContent = 'Ошибка: ' + r.error; break; }
+    if (r.done) { msg.textContent = 'Готово: ' + r.count + ' пунктов в ' + r.cities + ' городах'; break; }
+    msg.textContent = 'Загружено страниц ' + r.page + ' из ' + r.pages + '…';
+  }
+  b.disabled = false;
+});
+</script>
 <?php endif; ?>
 </body>
 </html>

@@ -142,7 +142,18 @@ function public_order(array $o): array {
         'gift_count'      => (int)($o['gift_count'] ?? (!empty($o['gift_2ml']) ? 1 : 0)),
         'gift_names'      => $o['gift_names'] ?? [],
         'comment'         => $o['comment'] ?? '',
+        'pay_status'      => (string)($o['payment_info']['status'] ?? ''),
+        'can_pay'         => order_can_pay($o),
+        'delivery_info'   => function_exists('public_delivery') ? public_delivery($o) : [],
     ];
+}
+
+/** Можно ли оплатить заказ онлайн (ссылка Т-Банка) */
+function order_can_pay(array $o): bool {
+    if (!function_exists('tbank_enabled') || !tbank_enabled()) return false;
+    if (($o['type'] ?? 'order') !== 'order' || (int)($o['total'] ?? 0) <= 0) return false;
+    if (in_array(order_status($o), ['paid', 'shipped', 'completed', 'cancelled'], true)) return false;
+    return ($o['payment_info']['status'] ?? '') !== 'CONFIRMED';
 }
 
 function is_filled(?string $value): bool {
@@ -388,3 +399,4 @@ function promo_public(array $p): array {
 }
 
 require_once __DIR__ . '/maintenance.php';
+require_once __DIR__ . '/integrations/core.php';

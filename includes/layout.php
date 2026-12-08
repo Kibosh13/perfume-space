@@ -203,6 +203,8 @@ function layout_end(array $js = []): void {
         'brandSlugs' => array_combine(array_keys(brand_list()), array_map(fn($b) => brand_info($b)['slug'], array_keys(brand_list()))),
         'accords' => ACCORDS,
         'seasons' => SEASONS,
+        'carriers' => enabled_carriers(),
+        'payOnline' => tbank_enabled(),
     ], $js);
     ?>
 <footer class="footer">

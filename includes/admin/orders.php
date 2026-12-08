@@ -80,6 +80,8 @@ if ($o):
       </dl>
     </section>
 
+    <?php include __DIR__ . '/order-logistics.php'; ?>
+
     <form method="post" class="admin-card form-grid">
       <h2>Обработка</h2>
       <input type="hidden" name="admin_action" value="update_order">

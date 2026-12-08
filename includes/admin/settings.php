@@ -1,7 +1,7 @@
 <?php
 /** Настройки сайта: главная и тексты, акции, SEO, контакты и реквизиты, уведомления и доступ */
 $sub = $_GET['sub'] ?? 'home';
-$subs = ['home' => 'Главная и тексты', 'promo' => 'Акции и бонусы', 'seo' => 'SEO', 'contacts' => 'Контакты и реквизиты', 'access' => 'Уведомления, аналитика, пароль', 'closed' => 'Закрыть сайт'];
+$subs = ['home' => 'Главная и тексты', 'promo' => 'Акции и бонусы', 'seo' => 'SEO', 'contacts' => 'Контакты и реквизиты', 'access' => 'Уведомления, аналитика, пароль', 'shipping' => 'Оплата и доставка', 'closed' => 'Закрыть сайт'];
 if (!isset($subs[$sub])) $sub = 'home';
 $c = $config;
 $v = fn(string $path) => h((string)array_reduce(explode('.', $path), fn($carry, $k) => is_array($carry) ? ($carry[$k] ?? '') : '', $c));
@@ -27,6 +27,7 @@ $faq = $config['faq'] ?? $default_faq;
 <div class="seg-tabs">
   <?php foreach ($subs as $k => $l): ?><a href="/admin.php?tab=settings&sub=<?= $k ?>" class="<?= $sub === $k ? 'is-active' : '' ?>"><?= $l ?></a><?php endforeach; ?>
 </div>
+<?php if ($sub === 'shipping') { include __DIR__ . '/settings-shipping.php'; return; } ?>
 <?php if ($sub === 'closed'):
     $mt = (array)($config['maintenance'] ?? []);
     $preview = !empty($mt['token']) ? site_url() . '/?preview=' . $mt['token'] : '';
