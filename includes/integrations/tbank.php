@@ -112,6 +112,9 @@ function tbank_create_payment(string $order_id, bool $force_new = false): array 
     ];
     if (!array_key_exists('receipt', tbank_cfg()) || !empty(tbank_cfg()['receipt'])) $params['Receipt'] = tbank_receipt($order, $amount);
     $r = tbank_call('Init', $params);
+    if (!$r['ok'] && (string)($r['data']['ErrorCode'] ?? '') === '309' && empty($params['Receipt'])) {
+        return ['ok' => false, 'error' => 'Терминал требует чек: включите «Передавать состав заказа для чека» в Настройки → Оплата и доставка'];
+    }
     if (!$r['ok']) return ['ok' => false, 'error' => $r['error']];
     $d = $r['data'];
     order_update($order_id, function (&$o) use ($d, $attempt, $ttl) {
@@ -187,11 +190,27 @@ function tbank_cancel(string $order_id): array {
 function tbank_test(): array {
     $c = tbank_cfg();
     if (empty($c['terminal']) || empty($c['password'])) return ['ok' => false, 'error' => 'Не заполнены Terminal key и пароль'];
-    $r = tbank_call('Init', ['Amount' => 100, 'OrderId' => 'TEST-' . time(), 'Description' => 'Проверка подключения']);
-    if (!$r['ok']) return ['ok' => false, 'error' => $r['error']];
+    $params = ['Amount' => 100, 'OrderId' => 'TEST-' . time(), 'Description' => 'Проверка подключения'];
+    $with_receipt = !array_key_exists('receipt', $c) || !empty($c['receipt']);
+    if ($with_receipt) {
+        // Пробный чек на 1 ₽ — терминалы с Т-Чеком без чека платёж не принимают
+        $s = sender_cfg();
+        $contacts = (array)(get_site_config()['contacts'] ?? []);
+        $email = (string)($s['email'] ?: ($contacts['email'] ?? ''));
+        $fake = ['items' => [['name' => 'Проверка подключения', 'volume' => '5', 'price' => 1, 'qty' => 1]],
+            'customer' => ['email' => filter_var($email, FILTER_VALIDATE_EMAIL) ? $email : '', 'phone' => (string)($s['phone'] ?: ($contacts['phone'] ?? '79990000000'))]];
+        $params['Receipt'] = tbank_receipt($fake, 100);
+    }
+    $r = tbank_call('Init', $params);
+    if (!$r['ok']) {
+        if ((string)($r['data']['ErrorCode'] ?? '') === '309' && !$with_receipt) {
+            return ['ok' => false, 'error' => 'Терминал требует чек (подключён Т-Чек) — включите галочку «Передавать состав заказа для чека» и сохраните'];
+        }
+        return ['ok' => false, 'error' => $r['error']];
+    }
     tbank_call('Cancel', ['PaymentId' => (string)$r['data']['PaymentId']]);
     $demo = str_ends_with((string)$c['terminal'], 'DEMO');
-    return ['ok' => true, 'text' => 'Ключи верные, тестовая ссылка создана и отменена' . ($demo ? ' (тестовый терминал DEMO)' : ' (боевой терминал)')];
+    return ['ok' => true, 'text' => 'Ключи верные, тестовый платёж на 1 ₽' . ($with_receipt ? ' с чеком' : '') . ' создан и сразу отменён (деньги не списывались)' . ($demo ? ', тестовый терминал DEMO' : ', боевой терминал')];
 }
 
 /** Адрес сайта для ссылок возврата и уведомлений */
