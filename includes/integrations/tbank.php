@@ -198,7 +198,9 @@ function tbank_test(): array {
         $contacts = (array)(get_site_config()['contacts'] ?? []);
         $email = (string)($s['email'] ?: ($contacts['email'] ?? ''));
         $fake = ['items' => [['name' => 'Проверка подключения', 'volume' => '5', 'price' => 1, 'qty' => 1]],
-            'customer' => ['email' => filter_var($email, FILTER_VALIDATE_EMAIL) ? $email : '', 'phone' => (string)($s['phone'] ?: ($contacts['phone'] ?? '79990000000'))]];
+            'customer' => ['email' => filter_var($email, FILTER_VALIDATE_EMAIL) ? $email : '', 'phone' => (string)($s['phone'] ?: ($contacts['phone'] ?? ''))]];
+        // Чеку нужен e-mail или телефон: если в настройках их нет, подставляем служебный телефон
+        if ($fake['customer']['email'] === '' && strlen(phone_digits($fake['customer']['phone'])) !== 11) $fake['customer']['phone'] = '79990000000';
         $params['Receipt'] = tbank_receipt($fake, 100);
     }
     $r = tbank_call('Init', $params);
